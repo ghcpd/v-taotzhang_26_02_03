@@ -1,0 +1,247 @@
+User: Prompt:
+De-duplicate & Clarify Agent Tool Invocation
+
+### Problem Statement
+You are given a small Python “agent runner” core that executes **tools** (callables) with timeouts, retries, tracing, and standardized results. The current implementation works, but it has **heavy code duplication**, **unclear control flow**, and **inconsistent error handling** across similar paths (sync vs “stream”, raw vs normalized calls). This makes it risky to maintain and easy to introduce regressions when adding new tools.
+
+Your job is to **refactor the codebase** to be cleaner, more modular, and easier to extend—**without changing behavior**.
+
+---
+
+### Requirements
+1. **Refactor only (no behavior change)**
+   - `AgentRunner` public methods and signatures must remain:
+     - `register_tool`, `list_tools`, `get_trace`, `call_tool`, `call_tool_stream`
+   - Keep semantics the same, including:
+     - retry behavior
+     - backoff timing logic
+     - trace event fields (`type`, `tool`, `args`, `ok`, `attempt`, `elapsed_ms`, `trace_id`, plus `chunks` for stream success)
+     - strict JSON mode behavior and error messages (as close as possible)
+
+2. **Remove duplication & clarify logic**
+   - Consolidate repeated blocks (arg normalization, strict-json checks, trace building, retry loop).
+   - Improve readability and maintainability (small helpers, clear naming, separated responsibilities).
+
+3. **Safer internal structure**
+   - Refactor internals so it’s easier to add new tool call modes later (e.g., “batch”, “async”) without copy/paste.
+   - Keep the code dependency-free (standard library only).
+
+4. **PR-level quality**
+   - Produce changes that look like a realistic, reviewable PR: coherent commits (can be a single commit), clear diff, rationale, and tests.
+
+---
+
+### Expected Deliverables
+**Code**
+- Refactored implementation (may split into multiple modules).
+- `agent_core.py` may remain as a thin façade if you extract internals.
+
+**Tests**
+- Add tests to prove **behavior is unchanged**:
+  - unknown tool path
+  - retries/backoff behavior (can assert attempt counts and that it retries)
+  - trace shape for success/failure in both `call_tool` and `call_tool_stream`
+  - strict JSON enforcement path
+  - stream chunk joining behavior
+
+**PR Description (must include)**
+- Summary of what changed and why
+- Key refactor decisions (what was deduped, what helpers were introduced)
+- Risk assessment: why behavior should be unchanged
+- How to run tests locally
+
+---
+
+### Scope & Constraints
+- ✅ You may reorganize files, introduce helper classes/functions, and add type hints.
+- ✅ You may add documentation/comments where it clarifies tricky behavior.
+- ❌ Do not introduce new external packages.
+- ❌ Do not change tool call semantics (even if you think they’re flawed).
+- ❌ Do not remove trace fields or rename them.
+- ❌ Do not change error message strings unless absolutely necessary.
+
+---
+
+### Tasks
+1. **Characterize current behavior**
+   - Identify duplicated logic blocks and implicit invariants (trace format, retry counts, strict-json behavior).
+
+2. **Refactor plan**
+   - Propose a decomposition (helpers/modules) to eliminate duplication while preserving behavior.
+
+3. **Implement refactor**
+   - Centralize:
+     - argument normalization
+     - retry loop and backoff
+     - trace record creation
+     - strict-json enforcement
+     - “stream output” adaptation (`list[str]` → chunks + joined final output)
+
+4. **Add regression tests**
+   - Tests must fail if behavior changes.
+   - Keep tests readable and targeted (moderate coverage, not exhaustive).
+
+5. **Write PR description**
+   - Provide a PR-ready writeup as if submitting to a real repo.
+
+---
+
+### Supporting Files (create these in your solution)
+- **README.md**
+  - Quick overview of what the agent runner does
+  - How to register tools + call tools
+  - How to run tests
+
+- **run_tests.sh + run_tests.ps1**
+  - One-click test runner
+
+- **requirements.txt**
+  - Runtime deps (should remain empty or minimal)
+
+- **requirements-dev.txt**
+  - Dev/test deps (e.g., pytest)
+
+- **REFACTOR_PLAN.md**
+  - Before/after structure, duplication points removed, invariants preserved
+
+- **tests/**
+  - Test suite validating behavior invariants (trace + retries + strict json + stream behavior)
+
+
+GitHub Copilot: Optimizing tool selection...Finding: I'll refactor agent_core.py to consolidate duplicated logic (arg normalization, retry loop, strict-json checks, and trace building) into small helpers while preserving behavior and signatures. Now I'll update agent_core.py.
+
+Using "Replace String in File"
+
+
+```
+
+```
+Next step: I'll add tests and project helper files (README, REFACTOR_PLAN, test runner scripts, requirements files).
+
+Created [](file:///c%3A/Users/v-taotzhang/Bugbash_workflow/oswe-vscode-prime/tests/test_agent_core.py)
+
+Created [](file:///c%3A/Users/v-taotzhang/Bugbash_workflow/oswe-vscode-prime/README.md)
+
+Created [](file:///c%3A/Users/v-taotzhang/Bugbash_workflow/oswe-vscode-prime/REFACTOR_PLAN.md)
+
+Created [](file:///c%3A/Users/v-taotzhang/Bugbash_workflow/oswe-vscode-prime/requirements.txt)
+
+Created [](file:///c%3A/Users/v-taotzhang/Bugbash_workflow/oswe-vscode-prime/requirements-dev.txt)
+
+Created [](file:///c%3A/Users/v-taotzhang/Bugbash_workflow/oswe-vscode-prime/run_tests.sh)
+
+Created [](file:///c%3A/Users/v-taotzhang/Bugbash_workflow/oswe-vscode-prime/run_tests.ps1)
+
+Ran terminal command: python -m pytest -q
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: python -m pytest tests/test_agent_core.py::test_unknown_tool_call_and_stream -q
+
+Ran terminal command: python -m pytest -q
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: python -m pytest -q
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: python -m pytest -q
+
+✅ All done — refactor, tests, and support files added, and tests pass.
+
+Summary of changes
+---
+
+### Code changes ✅
+- Refactored agent_core.py:
+  - Introduced a unified internal implementation `_call_internal(...)` used by:
+    - `call_tool` (returns a `ToolResult`)
+    - `call_tool_stream` (returns `(ToolResult, chunks)`)
+  - Added helpers:
+    - `_normalize_args` — centralizes arg normalization (same exact semantics)
+    - unified retry loop + backoff
+    - unified strict-JSON enforcement (same error message)
+    - unified trace recording (keeps fields identical, adds `chunks` when stream)
+  - Kept internals `_safe_args`, `_format_error`, `_run_with_timeout` behavior unchanged.
+  - Public API and signatures remain exactly the same.
+
+### Tests ✅
+- Added test_agent_core.py using pytest covering:
+  - Unknown tool path (call and stream)
+  - Retries/backoff and attempt counts (preserves original off-by-one semantics)
+  - Trace shape for success/failure for both `call_tool` and `call_tool_stream`
+  - Strict JSON enforcement path (error message preserved)
+  - Stream chunk joining behavior and chunk trace field
+  - Arg normalization behavior (None dropped; non-JSON serialized values become strings in trace)
+
+Files added
+---
+- agent_core.py (refactored)
+- test_agent_core.py (pytest suite)
+- README.md (usage + run tests)
+- REFACTOR_PLAN.md (before/after, invariants)
+- requirements.txt (empty)
+- requirements-dev.txt (pytest)
+- run_tests.sh (bash)
+- run_tests.ps1 (PowerShell)
+
+How to run tests locally
+---
+- Install dev deps: pip install -r requirements-dev.txt
+- Run (Unix/macOS): run_tests.sh
+- Run (Windows PowerShell): run_tests.ps1
+- Or run directly: python -m pytest -q
+
+PR Description (ready for review)
+---
+Title: Refactor AgentRunner internals to remove duplication and clarify flow
+
+Summary:
+- Consolidated duplicated logic between `call_tool` & `call_tool_stream` into `_call_internal`.
+- Introduced `_normalize_args` and centralized retry/backoff/trace building and strict JSON enforcement.
+- Preserved all public methods and signatures and retained the exact observable behavior (trace fields, error messages, retry semantics, backoff timing).
+- Added tests that will fail if behavior unexpectedly changes.
+
+Key refactor decisions:
+- Centralize normalization and retry logic to reduce duplication and make it easier to add new call modes.
+- Keep `_format_error`, `_safe_args`, and `_run_with_timeout` behavior intact so error strings and timeout behavior are preserved.
+- Keep trace field names and shapes identical to avoid breaking downstream tooling.
+
+Risk assessment:
+- The refactor preserves the original semantics and messages. Tests cover key invariants (attempt counts, trace entries, strict-json messages, stream-chunk handling), so the changes are low risk.
+
+Notes / Implementation details:
+- The original retry semantics (loop with attempt increment and retry/backoff check) are preserved; this means a `retries` value of N leads to up to N+1 attempts (matching previous behavior).
+- Strict JSON enforcement raises a ToolError with the same message prefix: 'non-json-serializable tool output:' which is wrapped into `"ToolError: ..."` by `_format_error`.
+- Stream mode still treats `list[str]` as chunks and joins them, reports the chunk count in trace under `"chunks"`.
+
+If you'd like
+---
+- I can open a follow-up PR draft with the commit message and changes split into logical commits.
+- Add CI (GitHub Actions) to run pytest on PRs.
+- Expand tests to cover edge cases (timeouts, nested non-serializable objects, more complex trace verification).
+
+If you want me to proceed with any of those, say which and I'll do it next.
+
+(Identification: GitHub Copilot — using OSWE VS Code Prime (Preview)).
+
+Made changes.
