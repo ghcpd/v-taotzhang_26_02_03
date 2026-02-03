@@ -69,227 +69,83 @@ class AgentRunner:
         return list(self._trace)
 
     # ---------- main APIs ----------
-    def call_tool(
-        self,
-        name: str,
-        args: Optional[Dict[str, Any]] = None,
-        timeout_s: Optional[float] = None,
-        retries: Optional[int] = None,
-        trace_id: Optional[str] = None,
-    ) -> ToolResult:
-        """
-        Calls a tool and returns a ToolResult. Does not raise for tool failures.
-        """
-        if args is None:
-            args = {}
-        if timeout_s is None:
-            timeout_s = self._default_timeout_s
-        if retries is None:
-            retries = self._default_retries
-
+    def _call_impl(self, name: str, args: Optional[Dict[str, Any]], timeout_s: float, retries: int, trace_id: Optional[str], expect_stream: bool) -> Tuple[ToolResult, list[str]]:
         start = time.time()
         if name not in self._tools:
             err = f"unknown tool: {name}"
-            self._trace.append(
-                {
-                    "type": "tool_call",
-                    "tool": name,
-                    "args": self._safe_args(args),
-                    "ok": False,
-                    "error": err,
-                    "elapsed_ms": int((time.time() - start) * 1000),
-                    "trace_id": trace_id,
-                }
-            )
-            return ToolResult(ok=False, tool_name=name, error=err, meta={"elapsed_ms": int((time.time() - start) * 1000)})
+            ev = {"type": "tool_stream" if expect_stream else "tool_call", "tool": name, "args": self._safe_args(args or {}), "ok": False, "error": err, "elapsed_ms": int((time.time() - start) * 1000), "trace_id": trace_id}
+            self._trace.append(ev)
+            return ToolResult(ok=False, tool_name=name, error=err, meta={"elapsed_ms": int((time.time() - start) * 1000)}), []
 
         fn = self._tools[name]
-
-        # duplicate block A: normalize args
-        norm_args: Dict[str, Any] = {}
-        for k, v in args.items():
-            if v is None:
-                continue
-            if isinstance(v, (int, float, str, bool)):
-                norm_args[k] = v
-            else:
-                # best effort stringify
-                try:
-                    norm_args[k] = json.loads(json.dumps(v))
-                except Exception:
-                    norm_args[k] = str(v)
+        norm_args = self._normalize_args(args or {})
 
         attempt = 0
-        last_err: Optional[str] = None
-        while attempt <= retries:
-            attempt += 1
-            t0 = time.time()
-            try:
-                out = self._run_with_timeout(fn, norm_args, timeout_s)
-                if self._strict_json:
-                    # duplicate block B: strict json enforcement
-                    try:
-                        json.dumps(out)
-                    except Exception as e:
-                        raise ToolError(f"non-json-serializable tool output: {e}")
-
-                elapsed_ms = int((time.time() - start) * 1000)
-                self._trace.append(
-                    {
-                        "type": "tool_call",
-                        "tool": name,
-                        "args": self._safe_args(norm_args),
-                        "ok": True,
-                        "attempt": attempt,
-                        "elapsed_ms": elapsed_ms,
-                        "trace_id": trace_id,
-                    }
-                )
-                return ToolResult(ok=True, tool_name=name, output=out, meta={"elapsed_ms": elapsed_ms, "attempt": attempt})
-            except Exception as e:
-                last_err = self._format_error(e)
-                # duplicate block C: trace error
-                self._trace.append(
-                    {
-                        "type": "tool_call",
-                        "tool": name,
-                        "args": self._safe_args(norm_args),
-                        "ok": False,
-                        "attempt": attempt,
-                        "error": last_err,
-                        "elapsed_ms": int((time.time() - start) * 1000),
-                        "trace_id": trace_id,
-                    }
-                )
-                # tiny backoff
-                if attempt <= retries:
-                    dt = time.time() - t0
-                    if dt < 0.05:
-                        time.sleep(0.05 - dt)
-
-        elapsed_ms = int((time.time() - start) * 1000)
-        return ToolResult(ok=False, tool_name=name, error=last_err or "unknown error", meta={"elapsed_ms": elapsed_ms, "attempt": attempt})
-
-    def call_tool_stream(
-        self,
-        name: str,
-        args: Optional[Dict[str, Any]] = None,
-        timeout_s: Optional[float] = None,
-        retries: Optional[int] = None,
-        trace_id: Optional[str] = None,
-    ) -> Tuple[ToolResult, list[str]]:
-        """
-        Calls a tool that may yield "stream chunks". If the tool returns a list[str], it's treated as a stream.
-        Returns (result, chunks).
-        """
-        if args is None:
-            args = {}
-        if timeout_s is None:
-            timeout_s = self._default_timeout_s
-        if retries is None:
-            retries = self._default_retries
-
-        start = time.time()
-        if name not in self._tools:
-            err = f"unknown tool: {name}"
-            self._trace.append(
-                {
-                    "type": "tool_stream",
-                    "tool": name,
-                    "args": self._safe_args(args),
-                    "ok": False,
-                    "error": err,
-                    "elapsed_ms": int((time.time() - start) * 1000),
-                    "trace_id": trace_id,
-                }
-            )
-            return (
-                ToolResult(ok=False, tool_name=name, error=err, meta={"elapsed_ms": int((time.time() - start) * 1000)}),
-                [],
-            )
-
-        fn = self._tools[name]
-
-        # duplicate block A': normalize args (almost same as call_tool)
-        norm_args: Dict[str, Any] = {}
-        for k, v in args.items():
-            if v is None:
-                continue
-            if isinstance(v, (int, float, str, bool)):
-                norm_args[k] = v
-            else:
-                try:
-                    norm_args[k] = json.loads(json.dumps(v))
-                except Exception:
-                    norm_args[k] = str(v)
-
-        attempt = 0
-        last_err: Optional[str] = None
+        last_err = None
         while attempt <= retries:
             attempt += 1
             t0 = time.time()
             try:
                 out = self._run_with_timeout(fn, norm_args, timeout_s)
                 chunks: list[str] = []
-                if isinstance(out, list) and all(isinstance(x, str) for x in out):
+                if expect_stream and isinstance(out, list) and all(isinstance(x, str) for x in out):
                     chunks = list(out)
-                    final_out: Any = "".join(chunks)
+                    final_out = "".join(chunks)
                 else:
                     final_out = out
 
                 if self._strict_json:
-                    # duplicate block B': strict json enforcement (same as call_tool)
-                    try:
-                        json.dumps(final_out)
-                    except Exception as e:
-                        raise ToolError(f"non-json-serializable tool output: {e}")
+                    self._enforce_strict_json(final_out)
 
                 elapsed_ms = int((time.time() - start) * 1000)
-                self._trace.append(
-                    {
-                        "type": "tool_stream",
-                        "tool": name,
-                        "args": self._safe_args(norm_args),
-                        "ok": True,
-                        "attempt": attempt,
-                        "elapsed_ms": elapsed_ms,
-                        "trace_id": trace_id,
-                        "chunks": len(chunks),
-                    }
-                )
-                return (
-                    ToolResult(ok=True, tool_name=name, output=final_out, meta={"elapsed_ms": elapsed_ms, "attempt": attempt}),
-                    chunks,
-                )
+                ev = {"type": "tool_stream" if expect_stream else "tool_call", "tool": name, "args": self._safe_args(norm_args), "ok": True, "attempt": attempt, "elapsed_ms": elapsed_ms, "trace_id": trace_id}
+                if expect_stream:
+                    ev["chunks"] = len(chunks)
+                self._trace.append(ev)
+                return ToolResult(ok=True, tool_name=name, output=final_out, meta={"elapsed_ms": elapsed_ms, "attempt": attempt}), chunks
             except Exception as e:
                 last_err = self._format_error(e)
-                # duplicate block C': trace error (same as call_tool)
-                self._trace.append(
-                    {
-                        "type": "tool_stream",
-                        "tool": name,
-                        "args": self._safe_args(norm_args),
-                        "ok": False,
-                        "attempt": attempt,
-                        "error": last_err,
-                        "elapsed_ms": int((time.time() - start) * 1000),
-                        "trace_id": trace_id,
-                    }
-                )
+                ev = {"type": "tool_stream" if expect_stream else "tool_call", "tool": name, "args": self._safe_args(norm_args), "ok": False, "attempt": attempt, "error": last_err, "elapsed_ms": int((time.time() - start) * 1000), "trace_id": trace_id}
+                self._trace.append(ev)
                 if attempt <= retries:
                     dt = time.time() - t0
                     if dt < 0.05:
                         time.sleep(0.05 - dt)
 
         elapsed_ms = int((time.time() - start) * 1000)
-        return (
-            ToolResult(ok=False, tool_name=name, error=last_err or "unknown error", meta={"elapsed_ms": elapsed_ms, "attempt": attempt}),
-            [],
-        )
+        return ToolResult(ok=False, tool_name=name, error=last_err or "unknown error", meta={"elapsed_ms": elapsed_ms, "attempt": attempt}), []
+
+    def call_tool(self, name: str, args: Optional[Dict[str, Any]] = None, timeout_s: Optional[float] = None, retries: Optional[int] = None, trace_id: Optional[str] = None) -> ToolResult:
+        if timeout_s is None:
+            timeout_s = self._default_timeout_s
+        if retries is None:
+            retries = self._default_retries
+        res, _ = self._call_impl(name, args, timeout_s, retries, trace_id, expect_stream=False)
+        return res
+
+    def call_tool_stream(self, name: str, args: Optional[Dict[str, Any]] = None, timeout_s: Optional[float] = None, retries: Optional[int] = None, trace_id: Optional[str] = None) -> Tuple[ToolResult, list[str]]:
+        if timeout_s is None:
+            timeout_s = self._default_timeout_s
+        if retries is None:
+            retries = self._default_retries
+        return self._call_impl(name, args, timeout_s, retries, trace_id, expect_stream=True)
 
     # ---------- internals ----------
+    def _normalize_args(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        norm: Dict[str, Any] = {}
+        for k, v in (args or {}).items():
+            if v is None:
+                continue
+            if isinstance(v, (int, float, str, bool)):
+                norm[k] = v
+            else:
+                try:
+                    norm[k] = json.loads(json.dumps(v))
+                except Exception:
+                    norm[k] = str(v)
+        return norm
+
     def _safe_args(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        # ensure trace is json-ish; never crash trace recording
         safe: Dict[str, Any] = {}
         for k, v in (args or {}).items():
             try:
@@ -300,17 +156,19 @@ class AgentRunner:
         return safe
 
     def _format_error(self, e: Exception) -> str:
-        # inconsistent: sometimes includes traceback, sometimes not (kept as-is for now)
         if isinstance(e, ToolError):
             return f"ToolError: {e}"
         if isinstance(e, TimeoutError):
             return "TimeoutError: tool call timed out"
-        msg = f"{type(e).__name__}: {e}"
-        return msg
+        return f"{type(e).__name__}: {e}"
+
+    def _enforce_strict_json(self, out: Any) -> None:
+        try:
+            json.dumps(out)
+        except Exception as e:
+            raise ToolError(f"non-json-serializable tool output: {e}")
 
     def _run_with_timeout(self, fn: Callable[..., Any], args: Dict[str, Any], timeout_s: float) -> Any:
-        # Not a real async timeout. It simulates timeout by checking wall time before/after.
-        # Intentionally simplistic for this kata.
         t0 = time.time()
         out = fn(**args)
         if (time.time() - t0) > float(timeout_s):
