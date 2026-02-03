@@ -1,0 +1,2 @@
+# Runtime dependencies for agent_core
+# (no external dependencies required - uses only standard library)
